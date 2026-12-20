@@ -9,4 +9,9 @@ COPY requirements-stt-linux.txt requirements-tts-linux.txt ./
 RUN if [ "$SPEECH_ROLE" = "tts" ]; then \
         pip install --no-cache-dir torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cu128; \
     fi && pip install --no-cache-dir -r "requirements-${SPEECH_ROLE}-linux.txt"
+# Triton compiles CUDA driver bindings when vLLM starts.
+RUN if [ "$SPEECH_ROLE" = "stt" ]; then \
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY app/ app/
