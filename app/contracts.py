@@ -1,0 +1,280 @@
+"""Provider-independent contracts, including the version 1 browser protocol."""
+import io
+import struct
+import wave
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Annotated, Literal, Protocol, TypeVar
+from urllib.parse import urlsplit
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+MAX_QUESTION_CHARS = 2000
+MAX_INPUT_SECONDS = 60
+MAX_INPUT_BYTES = 2_000_000
+MAX_ANSWER_CHARS = 1000
+
+
+class ContractModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+def nonempty(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("Text must not be empty")
+    return value
+
+
+def web_url(value: str) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Expected an absolute HTTP(S) URL")
+    return value
+
+
+QuestionText = Annotated[str, AfterValidator(nonempty), Field(max_length=MAX_QUESTION_CHARS)]
+AnswerText = Annotated[str, AfterValidator(nonempty), Field(max_length=MAX_ANSWER_CHARS)]
+SearchText = Annotated[str, AfterValidator(nonempty), Field(max_length=300)]
+WebURL = Annotated[str, AfterValidator(web_url)]
+PageID = Annotated[int, Field(gt=0)]
+
+
+def validate_wav(data: bytes, sample_rate: int, max_seconds: int, max_bytes: int) -> None:
+    if type(data) is not bytes or len(data) > max_bytes:
+        raise ValueError("Invalid audio payload size or type")
+    try:
+        with wave.open(io.BytesIO(data), "rb") as audio:
+            frames = audio.getnframes()
+            if (
+                audio.getnchannels() != 1
+                or audio.getsampwidth() != 2
+                or audio.getframerate() != sample_rate
+                or audio.getcomptype() != "NONE"
+                or not 0 < frames <= sample_rate * max_seconds
+                or len(audio.readframes(frames)) != frames * 2
+            ):
+                raise ValueError("Invalid PCM WAV format or duration")
+    except (wave.Error, EOFError, struct.error) as error:
+        raise ValueError("Invalid WAV container") from error
+
+
+@dataclass(frozen=True, slots=True)
+class InputAudio:
+    """Complete PCM16 little-endian WAV, mono, 16 kHz, maximum 60 seconds."""
+    data: bytes
+
+    def __post_init__(self):
+        validate_wav(self.data, 16000, MAX_INPUT_SECONDS, MAX_INPUT_BYTES)
+
+
+@dataclass(frozen=True, slots=True)
+class OutputAudio:
+    """Complete PCM16 little-endian WAV, mono, 24 kHz, maximum 300 seconds."""
+    data: bytes
+
+    def __post_init__(self):
+        validate_wav(self.data, 24000, 300, 14_500_000)
+
+
+class Question(ContractModel):
+    text: QuestionText
+
+
+class Transcript(ContractModel):
+    # Empty text explicitly means no intelligible speech was recognized.
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def normalized(cls, value: str) -> str:
+        return value.strip()
+
+
+class SpeechRequest(ContractModel):
+    text: AnswerText
+
+
+class Source(ContractModel):
+    title: Annotated[str, AfterValidator(nonempty)]
+    url: WebURL
+
+
+class Page(Source):
+    id: PageID
+    excerpt: Annotated[str, AfterValidator(nonempty), Field(max_length=12000)]
+
+
+class SearchRequest(ContractModel):
+    query: SearchText
+
+
+class SearchResult(ContractModel):
+    pages: Annotated[tuple[Page, ...], Field(max_length=3)]
+
+    @model_validator(mode="after")
+    def unique_pages(self):
+        if len({page.id for page in self.pages}) != len(self.pages):
+            raise ValueError("Duplicate page IDs")
+        return self
+
+
+class Turn(ContractModel):
+    question: QuestionText
+    answer: AnswerText
+
+
+class DialogueRequest(ContractModel):
+    question: Question
+    history: tuple[Turn, ...]
+
+
+class AnswerRequest(DialogueRequest):
+    pages: Annotated[tuple[Page, ...], Field(min_length=1, max_length=3)]
+
+    @field_validator("pages")
+    @classmethod
+    def unique_pages(cls, pages: tuple[Page, ...]) -> tuple[Page, ...]:
+        if len({page.id for page in pages}) != len(pages):
+            raise ValueError("Duplicate page IDs")
+        return pages
+
+
+class Plan(ContractModel):
+    # Deliberately keep the JSON structure supported by llama.cpp output schemas.
+    action: Literal["search", "clarify", "off_topic", "social"]
+    query: str
+    reply: str
+
+    @model_validator(mode="after")
+    def consistent_action(self):
+        if self.action == "search":
+            if not self.query.strip() or len(self.query.strip()) > 300 or self.reply.strip():
+                raise ValueError("Search requires a query and an empty reply")
+        elif self.query.strip() or not self.reply.strip() or len(self.reply.strip()) > 800:
+            raise ValueError("Non-search actions require a reply and an empty query")
+        return self
+
+
+class Answer(ContractModel):
+    text: str
+    source_ids: tuple[int, ...]
+
+    @model_validator(mode="after")
+    def valid_answer(self):
+        if not self.text.strip() or len(self.text.strip()) > MAX_ANSWER_CHARS:
+            raise ValueError("Invalid answer text")
+        if (
+            len(self.source_ids) > 3
+            or any(page_id <= 0 for page_id in self.source_ids)
+            or len(set(self.source_ids)) != len(self.source_ids)
+        ):
+            raise ValueError("Invalid source IDs")
+        return self
+
+
+class DialogueReply(ContractModel):
+    text: AnswerText
+    sources: Annotated[tuple[Source, ...], Field(max_length=3)] = ()
+
+
+PromptStage = Literal["plan", "answer"]
+DialogueStage = Literal["planning", "searching", "answering"]
+Stage = Literal["ready", "transcribing", "planning", "searching", "answering", "synthesizing"]
+Progress = Callable[[DialogueStage], Awaitable[None]]
+
+
+class Component(StrEnum):
+    STT = "stt"
+    TTS = "tts"
+    LLM = "llm"
+    KNOWLEDGE = "knowledge"
+    PROMPTS = "prompts"
+    DIALOGUE = "dialogue"
+
+
+class ErrorCode(StrEnum):
+    UNAVAILABLE = "unavailable"
+    TIMEOUT = "timeout"
+    ACCESS_DENIED = "access_denied"
+    INVALID_RESPONSE = "invalid_response"
+
+
+class ModuleError(RuntimeError):
+    """Stable provider failure; implementation-specific exception is the cause."""
+
+    def __init__(self, component: Component, code: ErrorCode):
+        self.component = component
+        self.code = code
+        super().__init__(f"{component.value}: {code.value}")
+
+
+Result = TypeVar("Result")
+
+
+def require_result(value: object, expected: type[Result], component: Component) -> Result:
+    # Protocol annotations alone do not verify objects returned by alternate providers.
+    if not isinstance(value, expected):
+        raise ModuleError(component, ErrorCode.INVALID_RESPONSE)
+    return value
+
+
+class SpeechRecognizer(Protocol):
+    async def transcribe(self, audio: InputAudio) -> Transcript: ...
+
+
+class SpeechSynthesizer(Protocol):
+    async def synthesize(self, request: SpeechRequest) -> OutputAudio: ...
+
+
+class KnowledgeSource(Protocol):
+    async def search(self, request: SearchRequest) -> SearchResult: ...
+
+
+class PromptProvider(Protocol):
+    def load(self, stage: PromptStage) -> str: ...
+
+
+class LanguageModel(Protocol):
+    async def plan(self, request: DialogueRequest) -> Plan: ...
+
+    async def answer(self, request: AnswerRequest) -> Answer: ...
+
+
+class DialogueEngine(Protocol):
+    async def respond(self, request: DialogueRequest, progress: Progress) -> DialogueReply: ...
+
+
+# WebSocket v1 keeps the original wire format, with JSON events and binary WAV.
+class ReadyEvent(ContractModel):
+    type: Literal["ready"] = "ready"
+
+
+class StatusEvent(ContractModel):
+    type: Literal["status"] = "status"
+    state: Stage
+
+
+class TranscriptEvent(ContractModel):
+    type: Literal["transcript"] = "transcript"
+    text: QuestionText
+
+
+class AnswerEvent(ContractModel):
+    type: Literal["answer"] = "answer"
+    text: AnswerText
+    sources: tuple[Source, ...]
+
+
+class ErrorEvent(ContractModel):
+    type: Literal["error"] = "error"
+    message: Annotated[str, AfterValidator(nonempty)]
+
+
+class TurnDoneEvent(ContractModel):
+    type: Literal["turn_done"] = "turn_done"
+
+
+SessionEvent = ReadyEvent | StatusEvent | TranscriptEvent | AnswerEvent | ErrorEvent | TurnDoneEvent | OutputAudio
+EventSink = Callable[[SessionEvent], Awaitable[None]]
