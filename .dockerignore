@@ -1,0 +1,9 @@
+.git
+.env
+.cache
+.venv*
+node_modules
+logs
+**/__pycache__
+*.pyc
+*.gguf

@@ -262,3 +262,18 @@ TTS_MODEL=Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
 ```
 
 Оба воркера и llama-server должны оставаться на loopback-интерфейсе. Для удалённого браузера микрофону нужен HTTPS либо локальный адрес браузера, например при SSH-туннелировании.
+
+### Docker Compose (NVIDIA GPU)
+
+На Linux с Docker Compose и NVIDIA Container Toolkit помести Q4_K_M GGUF в
+`/opt/wiki-models/gigachat4-q4_k_m.gguf`, создай `.env` с контактом Wikimedia и выполни:
+
+```sh
+docker compose build
+docker compose up -d
+docker compose ps
+```
+
+Контейнеры запускаются автоматически после перезагрузки ВМ, модели Qwen
+кешируются в `/opt/wiki-models/huggingface`. Backend опубликован только на
+127.0.0.1:8000, речевые и LLM endpoint доступны внутри сети Compose.

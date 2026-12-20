@@ -1,0 +1,101 @@
+name: wiki-voice
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  restart: unless-stopped
+
+x-speech: &speech
+  <<: *gpu
+  environment:
+    STT_MODEL: Qwen/Qwen3-ASR-0.6B
+    TTS_MODEL: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+    TTS_VOICE: Ryan
+    SPEECH_DEVICE: cuda:0
+    HF_HOME: /models/huggingface
+  volumes:
+    - /opt/wiki-models/huggingface:/models/huggingface
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 15m
+
+services:
+  llm:
+    <<: *gpu
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile.llm
+    image: wiki-voice-llm:local
+    command: [
+      "-m", "/models/gigachat4-q4_k_m.gguf", "--alias", "gigachat4",
+      "-ngl", "99", "-fa", "on", "-c", "32768", "-np", "1",
+      "-ctk", "q8_0", "-ctv", "q8_0", "--jinja",
+      "--reasoning-format", "deepseek", "--spec-type", "none",
+      "--host", "0.0.0.0", "--port", "8080"
+    ]
+    volumes:
+      - /opt/wiki-models/gigachat4-q4_k_m.gguf:/models/gigachat4-q4_k_m.gguf:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10m
+
+  stt:
+    <<: *speech
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile.speech
+      args:
+        SPEECH_ROLE: stt
+    image: wiki-voice-stt:local
+    command: ["uvicorn", "app.speech_server:stt_app", "--host", "0.0.0.0", "--port", "8001"]
+
+  tts:
+    <<: *speech
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile.speech
+      args:
+        SPEECH_ROLE: tts
+    image: wiki-voice-tts:local
+    command: ["uvicorn", "app.speech_server:tts_app", "--host", "0.0.0.0", "--port", "8001"]
+
+  web:
+    image: wiki-voice-web:local
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile.web
+    env_file: .env
+    environment:
+      LLM_API_URL: http://llm:8080/v1
+      LLM_MODEL: gigachat4
+      STT_API_URL: http://stt:8001/v1
+      TTS_API_URL: http://tts:8001/v1
+      STT_MODEL: Qwen/Qwen3-ASR-0.6B
+      TTS_MODEL: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+      AUDIO_TIMEOUT: 240
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      llm:
+        condition: service_healthy
+      stt:
+        condition: service_healthy
+      tts:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
