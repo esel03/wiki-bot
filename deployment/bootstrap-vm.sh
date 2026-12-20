@@ -8,7 +8,7 @@ repo=https://github.com/esel03/wiki-bot.git
 project=/opt/wiki-bot
 models=/opt/wiki-models
 gguf="$models/gigachat4-q4_k_m.gguf"
-gguf_url=https://huggingface.co/ai-sage/GigaChat4-37B-A4B-GGUF/resolve/main/GigaChat4-37B-A4B-Q4_K_M/GigaChat4-37B-A4B-Q4_K_M.gguf
+gguf_url=https://huggingface.co/ai-sage/GigaChat4-37B-A4B-GGUF/resolve/833bd9ec0f37a08bb16f142a915092cc27f8df72/GigaChat4-37B-A4B-Q4_K_M/GigaChat4-37B-A4B-Q4_K_M.gguf
 gguf_sha=3b7f827a5f5e8bfdd9ee34c7c4ef15e8e833161b3fec481619c15b6d1457dd0f
 
 if [[ $EUID -ne 0 ]]; then

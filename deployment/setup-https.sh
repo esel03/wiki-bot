@@ -25,11 +25,11 @@ server {
 NGINX
     nginx -t
     systemctl reload nginx
-    "$certbot_bin" certonly --non-interactive --agree-tos --register-unsafely-without-email \
-        --preferred-profile shortlived --webroot -w "$acme_root" \
-        --ip-address "$public_ip" --cert-name "$public_ip" \
-        --deploy-hook "systemctl reload nginx"
 fi
+"$certbot_bin" certonly --non-interactive --agree-tos --register-unsafely-without-email \
+    --preferred-profile shortlived --webroot -w "$acme_root" \
+    --ip-address "$public_ip" --cert-name "$public_ip" --keep-until-expiring \
+    --deploy-hook "systemctl reload nginx"
 
 cat > "$config" <<NGINX
 map \$http_upgrade \$wiki_connection_upgrade {
