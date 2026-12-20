@@ -277,3 +277,14 @@ docker compose ps
 Контейнеры запускаются автоматически после перезагрузки ВМ, модели Qwen
 кешируются в `/opt/wiki-models/huggingface`. Backend опубликован только на
 127.0.0.1:8000, речевые и LLM endpoint доступны внутри сети Compose.
+
+Для публичного доступа через IP установи Nginx и Certbot 5.4 или новее.
+Скрипт `deployment/setup-https.sh` выпустит доверенный короткоживущий IP-сертификат
+Let’s Encrypt, настроит прокси WebSocket и автоматическое продление. На
+сервере должны быть доступны входящие порты TCP 80 и 443.
+
+```sh
+CERTBOT_BIN=/opt/wiki-certbot/bin/certbot bash deployment/setup-https.sh PUBLIC_IPV4
+```
+
+[Документация Let's Encrypt об IP-сертификатах](https://letsencrypt.org/2026/03/11/shorter-certs-certbot).
