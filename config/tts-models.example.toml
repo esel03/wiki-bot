@@ -1,0 +1,68 @@
+# Each entry implements SpeechRequest -> OutputAudio.
+# qwen: official complete-waveform implementation.
+# faster_qwen: CUDA streaming implementation with the same Qwen checkpoints.
+[models.qwen-fast-style]
+engine = "faster_qwen"
+model = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+mode = "custom"
+supports_instruct = true
+
+[models.qwen-fast-preset]
+engine = "faster_qwen"
+model = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+mode = "custom"
+
+[models.qwen-fast-clone]
+engine = "faster_qwen"
+model = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+mode = "clone"
+supports_instruct = true
+
+[models.qwen-fast-clone-large]
+engine = "faster_qwen"
+model = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+mode = "clone"
+supports_instruct = true
+
+[models.qwen-fast-design]
+engine = "faster_qwen"
+model = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+mode = "design"
+supports_instruct = true
+
+[models.qwen-native-preset]
+engine = "qwen"
+model = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+mode = "custom"
+
+[models.qwen-native-style]
+engine = "qwen"
+model = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+mode = "custom"
+supports_instruct = true
+
+[models.qwen-native-clone]
+engine = "qwen"
+model = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+mode = "clone"
+
+[models.qwen-native-clone-large]
+engine = "qwen"
+model = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+mode = "clone"
+
+[models.qwen-native-design]
+engine = "qwen"
+model = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+mode = "design"
+supports_instruct = true
+
+# External OpenAI-compatible provider (Piper, Silero or another service
+# implemented behind this HTTP contract). Define the endpoint before use.
+# [models.external]
+# engine = "http"
+# model = "your-model"
+# mode = "custom"
+# endpoint = "http://your-tts:8000/v1/audio/speech"
+# api_key_env = "EXTERNAL_TTS_API_KEY"
+# supports_instruct = true

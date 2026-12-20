@@ -54,6 +54,13 @@ services:
 
   stt:
     <<: *speech
+    environment:
+      STT_MODEL: Qwen/Qwen3-ASR-0.6B
+      SPEECH_DEVICE: cuda:0
+      STT_ENGINE: ${STT_ENGINE:-vllm}
+      STT_GPU_MEMORY: ${STT_GPU_MEMORY:-0.15}
+      HF_HOME: /models/huggingface
+    shm_size: 2gb
     build:
       context: .
       dockerfile: deployment/Dockerfile.speech
@@ -64,6 +71,9 @@ services:
 
   tts:
     <<: *speech
+    volumes:
+      - /opt/wiki-models/huggingface:/models/huggingface
+      - ./config:/app/config:ro
     build:
       context: .
       dockerfile: deployment/Dockerfile.speech
@@ -86,6 +96,7 @@ services:
       STT_MODEL: Qwen/Qwen3-ASR-0.6B
       TTS_MODEL: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
       AUDIO_TIMEOUT: 240
+      STREAM_AUDIO: "true"
     restart: unless-stopped
     ports:
       - "127.0.0.1:8000:8000"

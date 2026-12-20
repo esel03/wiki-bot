@@ -88,6 +88,9 @@ async function startListening(current) {
   }
   if (session !== current) return;
   current.busy = false;
+  current.preRoll = [];
+  current.capturing = false;
+  $("partial").textContent = "";
   enableInput(true);
   state(current.vad ? "listening" : "text");
 }
@@ -100,7 +103,10 @@ async function submit(current, data) {
   state(typeof data === "string" ? "planning" : "transcribing");
   try {
     await current.vad?.pause();
-    if (session === current) current.socket.send(data);
+    if (session === current) {
+      current.socket.send(current.streaming && typeof data === "string"
+        ? JSON.stringify({ type: "question", text: data }) : data);
+    }
   } catch (error) {
     if (session === current) await end("Не удалось отправить вопрос. Начни разговор снова.");
   }
@@ -135,10 +141,138 @@ function play(current, blob) {
   });
 }
 
+// A v2 utterance uses raw PCM16 frames. Keep 500 ms of pre-roll so
+// the beginning of a word is preserved when Silero confirms speech.
+function pcmFrame(samples) {
+  const view = new DataView(new ArrayBuffer(samples.length * 2));
+  samples.forEach((value, i) => {
+    const sample = Math.max(-1, Math.min(1, value));
+    view.setInt16(i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+  });
+  return new Uint8Array(view.buffer);
+}
+
+function flushCapture(current) {
+  if (!current.pendingBytes) return;
+  const data = new Uint8Array(current.pendingBytes);
+  let offset = 0;
+  for (const frame of current.pending) {
+    data.set(frame, offset);
+    offset += frame.length;
+  }
+  current.pending = [];
+  current.pendingBytes = 0;
+  if (current.socket.readyState === WebSocket.OPEN) current.socket.send(data);
+}
+
+function captureFrame(current, samples) {
+  if (session !== current || current.busy || !current.streaming) return;
+  const frame = pcmFrame(samples);
+  if (!current.capturing) {
+    current.preRoll.push(frame);
+    // Silero v5 frames are 512 samples at 16 kHz.
+    while (current.preRoll.length > 16) current.preRoll.shift();
+    return;
+  }
+  if (current.overflow) return;
+  current.capturedBytes += frame.length;
+  if (current.capturedBytes > 1920000) {
+    current.overflow = true;
+    return;
+  }
+  current.pending.push(frame);
+  current.pendingBytes += frame.length;
+  if (current.pendingBytes >= 16000) flushCapture(current);
+}
+
+function beginCapture(current) {
+  if (session !== current || current.busy) return;
+  state("voice");
+  if (!current.streaming || current.capturing || current.socket.readyState !== WebSocket.OPEN) return;
+  current.capturing = true;
+  current.overflow = false;
+  current.pending = current.preRoll;
+  current.pendingBytes = current.pending.reduce((size, frame) => size + frame.length, 0);
+  current.capturedBytes = current.pendingBytes;
+  current.preRoll = [];
+  enableInput(false);
+  current.socket.send(JSON.stringify({ type: "speech_start" }));
+  flushCapture(current);
+}
+
+async function finishCapture(current, cancel = false) {
+  if (session !== current || !current.capturing) return;
+  current.busy = true;
+  current.capturing = false;
+  enableInput(false);
+  if (current.overflow) cancel = true;
+  state("transcribing");
+  if (!cancel) flushCapture(current);
+  try {
+    await current.vad?.pause();
+    if (session === current) current.socket.send(JSON.stringify({
+      type: cancel ? "speech_cancel" : "speech_end",
+    }));
+  } catch {
+    if (session === current) await end("Не удалось отправить вопрос. Начни разговор снова.");
+  }
+}
+
+// Schedule consecutive PCM buffers on one AudioContext clock.
+function beginPCM(current, event) {
+  const audio = current.context;
+  if (!audio || event.sample_rate !== 24000 || event.channels !== 1 || event.format !== "pcm_s16le") {
+    notice("Формат звука не поддерживается.");
+    return;
+  }
+  const playback = { sources: new Set(), next: audio.currentTime + 0.08, ended: false, skipped: false };
+  current.pcm = playback;
+  current.playback = new Promise((resolve) => { playback.resolve = resolve; });
+  playback.finish = () => {
+    if (playback.ended && !playback.sources.size) {
+      $("skip").hidden = true;
+      current.stopPlayback = null;
+      playback.resolve();
+    }
+  };
+  current.stopPlayback = () => {
+    playback.skipped = true;
+    for (const source of playback.sources) {
+      try { source.stop(); } catch {}
+    }
+    playback.sources.clear();
+    playback.ended = true;
+    playback.finish();
+  };
+}
+
+function playPCM(current, data) {
+  const playback = current.pcm;
+  if (!playback || playback.skipped || !data.byteLength || data.byteLength % 2) return;
+  const context = current.context;
+  const values = new DataView(data);
+  const buffer = context.createBuffer(1, data.byteLength / 2, 24000);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) samples[i] = values.getInt16(i * 2, true) / 32768;
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  playback.sources.add(source);
+  const start = Math.max(playback.next, context.currentTime + 0.01);
+  playback.next = start + buffer.duration;
+  source.onended = () => {
+    playback.sources.delete(source);
+    source.disconnect();
+    playback.finish();
+  };
+  source.start(start);
+  state("speaking");
+  $("skip").hidden = false;
+}
+
 async function start() {
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
-  socket.binaryType = "blob";
-  const current = { socket, vad: null, busy: true, playback: Promise.resolve(), audio: $("audio") };
+  const current = { socket: null, vad: null, busy: true, playback: Promise.resolve(),
+    audio: $("audio"), preRoll: [], capturing: false, streaming: false };
   session = current;
   try {
     current.context = new AudioContext();
@@ -148,9 +282,21 @@ async function start() {
   $("messages").replaceChildren();
   notice();
   state("connecting");
+  try {
+    const response = await fetch("/capabilities", { cache: "no-store" });
+    if (response.ok) current.streaming = Boolean((await response.json()).stream_audio && current.context);
+  } catch {}
+  if (session !== current) return;
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws${current.streaming ? "/v2" : ""}`);
+  socket.binaryType = current.streaming ? "arraybuffer" : "blob";
+  current.socket = socket;
   socket.onclose = () => { if (session === current) end("Связь с сервером завершилась. Начни разговор снова."); };
   socket.onmessage = async ({ data }) => {
     if (session !== current) return;
+    if (data instanceof ArrayBuffer) {
+      playPCM(current, data);
+      return;
+    }
     if (data instanceof Blob) {
       current.playback = play(current, new Blob([data], { type: "audio/wav" }));
       return;
@@ -174,9 +320,17 @@ async function start() {
             model: "v5", baseAssetPath: "/vendor/vad/", onnxWASMBasePath: "/vendor/ort/",
             audioContext: current.context, getStream, resumeStream: getStream,
             redemptionMs: 1800, preSpeechPadMs: 500, minSpeechMs: 250,
-            onSpeechRealStart: () => { if (session === current && !current.busy) state("voice"); },
-            onVADMisfire: () => { if (session === current && !current.busy) state("listening"); },
+            onFrameProcessed: (_probabilities, frame) => captureFrame(current, frame),
+            onSpeechRealStart: () => beginCapture(current),
+            onVADMisfire: () => {
+              if (session === current && current.capturing) finishCapture(current, true);
+              else if (session === current && !current.busy) state("listening");
+            },
             onSpeechEnd: (samples) => {
+              if (current.streaming) {
+                finishCapture(current);
+                return;
+              }
               if (samples.length > 960000) {
                 notice("Фраза слишком длинная. Задай более короткий вопрос.");
                 state("listening");
@@ -195,11 +349,27 @@ async function start() {
       case "status":
         if (event.state !== "ready") state(event.state);
         break;
-      case "transcript": addMessage("Ты", event.text); break;
+      case "transcript_partial": $("partial").textContent = event.text; break;
+      case "transcript":
+        $("partial").textContent = "";
+        addMessage("Ты", event.text);
+        break;
+      case "audio_start": beginPCM(current, event); break;
+      case "audio_end":
+        if (current.pcm) {
+          current.pcm.ended = true;
+          current.pcm.finish();
+        }
+        break;
       case "answer": addMessage("Вики", event.text, event.sources); break;
       case "error": notice(event.message); break;
       case "turn_done":
+        if (current.pcm) {
+          current.pcm.ended = true;
+          current.pcm.finish();
+        }
         await current.playback;
+        current.pcm = null;
         await startListening(current);
         break;
     }
@@ -210,7 +380,7 @@ async function end(message = "") {
   const current = session;
   session = null;
   if (current) {
-    current.socket.close();
+    current.socket?.close();
     current.stopPlayback?.();
     try { await current.vad?.destroy(); } catch {}
     try { await current.context?.close(); } catch {}
@@ -220,6 +390,7 @@ async function end(message = "") {
   $("toggle").textContent = "Начать разговор";
   $("skip").hidden = true;
   state("idle");
+  $("partial").textContent = "";
   notice(message);
 }
 
@@ -228,7 +399,7 @@ $("skip").addEventListener("click", () => session?.stopPlayback?.());
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
   const question = $("question").value.trim();
-  if (session && !session.busy && question) {
+  if (session && !session.busy && !session.capturing && question) {
     $("question").value = "";
     submit(session, question);
   }

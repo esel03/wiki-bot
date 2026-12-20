@@ -3,3 +3,5 @@ fastapi==0.136.3
 uvicorn==0.48.0
 pydantic-settings==2.14.1
 python-multipart>=0.0.18
+faster-qwen3-tts==0.3.2
+httpx==0.28.1

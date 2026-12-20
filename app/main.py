@@ -6,8 +6,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app.bootstrap import build_services
 from app.config import ROOT, Settings
-from app.contracts import ErrorEvent, InputAudio, OutputAudio, Question, ReadyEvent, SessionEvent
+from app.contracts import ErrorEvent, InputAudio, OutputAudio, PCMOutputChunk, Question, ReadyEvent, SessionEvent
 from app.session import Services, VoiceSession
+from app.stream_session import StreamingTurn
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
@@ -25,21 +26,31 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     async def health():
         return {"status": "ok"}
 
-    @app.websocket("/ws")
-    async def conversation(socket: WebSocket):
+    @app.get("/capabilities")
+    async def capabilities():
+        return {"stream_audio": settings.stream_audio}
+
+    def valid_origin(socket: WebSocket) -> bool:
         origin = socket.headers.get("origin")
         expected = {"http://" + socket.headers.get("host", ""), "https://" + socket.headers.get("host", "")}
-        if origin and origin not in expected:
+        return not origin or origin in expected
+
+    async def send_event(socket: WebSocket, event: SessionEvent):
+        if isinstance(event, (OutputAudio, PCMOutputChunk)):
+            await socket.send_bytes(event.data)
+        else:
+            await socket.send_json(event.model_dump(mode="json"))
+
+    @app.websocket("/ws")
+    async def conversation(socket: WebSocket):
+        if not valid_origin(socket):
             await socket.close(code=1008)
             return
         await socket.accept()
         session = VoiceSession(app.state.services, settings.history_turns, settings.max_question_chars)
 
         async def emit(event: SessionEvent):
-            if isinstance(event, OutputAudio):
-                await socket.send_bytes(event.data)
-            else:
-                await socket.send_json(event.model_dump(mode="json"))
+            await send_event(socket, event)
 
         try:
             await emit(ReadyEvent())
@@ -65,6 +76,31 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 await session.process(utterance, emit)
         except (WebSocketDisconnect, RuntimeError):
             return
+
+    @app.websocket("/ws/v2")
+    async def streaming_conversation(socket: WebSocket):
+        if not settings.stream_audio or not valid_origin(socket):
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        session = VoiceSession(app.state.services, settings.history_turns, settings.max_question_chars)
+
+        async def emit(event: SessionEvent):
+            await send_event(socket, event)
+
+        turn = StreamingTurn(session, emit)
+        try:
+            await emit(ReadyEvent())
+            while True:
+                message = await socket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                data = message.get("bytes")
+                await turn.handle(data if data is not None else message.get("text") or "")
+        except (WebSocketDisconnect, RuntimeError):
+            return
+        finally:
+            await turn.close_stream()
 
     vendor = ROOT / "node_modules"
     vad = vendor / "@ricky0123" / "vad-web" / "dist"

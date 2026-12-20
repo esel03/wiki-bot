@@ -1,0 +1,39 @@
+# Copy to tts.toml for local changes. The worker reloads the active profile
+# at the start of every utterance.
+active = "studio"
+
+[profiles.studio]
+model = "qwen-fast-style"
+voice = "Ryan"
+language = "Russian"
+speed = 1.0
+instruct = "Говори спокойно, естественно, с чёткой дикцией и мягкой интонацией."
+
+[profiles.preset]
+model = "qwen-fast-preset"
+voice = "Serena"
+language = "Russian"
+speed = 1.0
+
+[profiles.clone]
+model = "qwen-fast-clone"
+language = "Russian"
+speed = 1.0
+reference_audio = "tts-assets/demo.wav"
+# File-only cloning uses the speaker embedding. For better reproduction set
+# x_vector_only = false and provide the exact text of the recording.
+x_vector_only = true
+reference_text = ""
+
+[profiles.designed]
+model = "qwen-fast-design"
+language = "Russian"
+speed = 1.0
+instruct = "A warm, calm adult female voice, clear Russian pronunciation, a thoughtful conversational tone."
+
+[profiles.native]
+model = "qwen-native-style"
+voice = "Ryan"
+language = "Russian"
+speed = 1.0
+instruct = "Спокойный голос, чёткая дикция."

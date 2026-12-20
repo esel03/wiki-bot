@@ -306,3 +306,121 @@ IP-сертификат и ожидает готовности всех серв
 устанавливать не требуется: CUDA 12.8 и компилятор входят в Docker-образ.
 Ревизия llama.cpp зафиксирована на проверяемом коммите поддержки GigaChat4.
 При повторном запуске используются существующие веса, сертификат и кеш сборки.
+
+## Конфигурация TTS
+
+Текущий профиль управляется непосредственно TTS-воркером. Основной контракт
+`SpeechRequest -> OutputAudio` сохранён. Параметры модели, тембра, скорости,
+манеры и клонирования считаются деталями реализации TTS.
+
+Файлы в каталоге `config/`:
+
+- `tts.example.toml` — штатные профили (CustomVoice, VoiceDesign, Base и резервный native).
+- `tts-models.example.toml` — каталог поддерживаемых моделей и возможностей.
+- `tts.toml` и `tts-models.toml` — локальные переопределения разработчика, исключены из Git.
+- `tts-assets/` — личные эталонные записи, исключены из Git и Docker build context.
+
+Docker монтирует весь каталог как read-only для речевого контейнера. Изменения
+файлов становятся видны на следующей реплике, перезапуск веб-сервера не нужен.
+Модель загружается при смене активной записи каталога; предыдущая модель
+освобождается после успешной загрузки новой. CUDA-стриминг Faster Qwen
+реализуется через закреплённый пакет `faster-qwen3-tts==0.3.2`, а официальный
+Qwen Python API остаётся доступен в профилях `qwen-native-*`.
+
+### Управление голосом
+
+На ВМ в `/opt/wiki-bot`:
+
+```sh
+cp -n config/tts.example.toml config/tts.toml
+cp -n config/tts-models.example.toml config/tts-models.toml
+docker compose exec -T tts python -m app.tts_admin list
+```
+
+В `config/tts.toml` измени `active` и поля выбранного профиля:
+
+```toml
+active = "studio"
+[profiles.studio]
+model = "qwen-fast-style"
+voice = "Serena"
+language = "Russian"
+speed = 1.1
+instruct = "Спокойная уверенная интонация, чёткая дикция."
+```
+
+`speed` — множитель темпа от 0.5 до 2.0. FFmpeg atempo обрабатывает один
+непрерывный звуковой поток, включая режим streaming. Для точного выбора
+тембра или пола используется preset, VoiceDesign или эталонная запись.
+1.7B CustomVoice поддерживает стилевые инструкции; 0.6B CustomVoice
+поддерживает тембры без управления инструкциями.
+
+### Собственный голос по демке
+
+Скопируй свою WAV/FLAC/MP3 запись в `config/tts-assets/demo.wav` (расширение
+должно соответствовать реальному формату). В `config/tts.toml` выбери:
+
+```toml
+active = "clone"
+[profiles.clone]
+model = "qwen-fast-clone"
+language = "Russian"
+speed = 1.0
+reference_audio = "tts-assets/demo.wav"
+x_vector_only = true
+reference_text = ""
+```
+
+В режиме `x_vector_only = true` достаточно файла. Для более близкого голоса
+и произношения задай точную расшифровку в `reference_text` и
+`x_vector_only = false`. Base загрузится на первом переключении; основной
+код и модель GigaChat4 изменений не требуют. Референс кэшируется по SHA-256,
+расшифровке и режиму. После замены демки кэш обновляется автоматически.
+В Faster Qwen инструкции для Base экспериментальны и лучше работают
+с полным референсом и его текстом.
+
+С другого компьютера демку можно передать SFTP/SCP на ВМ. Публичный сайт не
+выставляет endpoint для изменения профиля или загрузки эталонной записи.
+
+### Прослушивание демки независимо от диалога
+
+```sh
+docker compose exec -T tts python -m app.tts_admin validate
+docker compose exec -T tts python -m app.tts_admin preview --text "Привет! Проверяем голос." > demo-output.wav
+```
+
+Для стороннего OpenAI-совместимого TTS добавь запись в локальный
+`tts-models.toml` с `engine = "http"`, `mode = "custom"`, `model` и
+`endpoint` (полный URL /v1/audio/speech). Нативный WAV приводится к
+контрактному PCM16 WAV 24 кГц, скорость применяется после генерации.
+При необходимости `api_key_env` указывает имя переменной окружения с ключом,
+а `supports_instruct` — поддержку поля instructions сторонним API.
+Такой провайдер отдаёт целый ответ; для истинного аудиостриминга используй
+модели `qwen-fast-*`. Произвольный иной API подключается через отдельный
+адаптер с тем же контрактом.
+
+## Потоковый диалог WebSocket v2
+
+Legacy endpoint `/ws` продолжает принимать завершённый WAV и отдавать
+завершённый WAV. При включённом `STREAM_AUDIO=true` браузер использует
+`/ws/v2`; `/capabilities` позволяет выбрать совместимый протокол.
+
+- `speech_start` (JSON) открывает состояние ASR.
+- Бинарные сообщения содержат PCM16 mono 16 кГц без WAV-заголовка (до 2 секунд на сообщение). Silero VAD передаёт фрагменты речи и pre-roll; FastAPI отправляет их в Qwen ASR.
+- `transcript_partial` содержит обновляемую гипотезу во время речи. По `speech_end` ASR завершает состояние, итоговый `transcript` отправляется в Dialogue. Промежуточный текст не участвует в обращениях к LLM.
+- `speech_cancel` освобождает состояние и завершает ход без ответа.
+- `question` с полем `text` поддерживает текстовый вопрос.
+- `answer` передаёт итоговую реплику и ссылки. `audio_start` сообщает PCM16 mono 24 кГц.
+- Далее поступают бинарные PCM-чанки по мере декодирования Faster Qwen. `audio_end` и `turn_done` завершают передачу. Браузер ставит буферы в один AudioContext с непрерывной временной шкалой и включается на прослушивание лишь после окончания последнего буфера.
+
+На Linux ASR использует официальный streaming backend Qwen через vLLM.
+Альтернативный `STT_ENGINE=transformers` поддерживает обновление частичного
+текста за счёт повторного декодирования накопленного аудио. Это совместимый
+режим для малопамятных GPU, а vLLM использует состояние потокового ASR.
+Бинарный поток TTS и STT имеет собственные типы `PCMInputChunk` /
+`PCMOutputChunk`; прежние WAV-контракты сохраняются. Модель GigaChat4
+по-прежнему формирует структурированный ответ после финализации вопроса.
+
+[Qwen3-ASR streaming](https://github.com/QwenLM/Qwen3-ASR#streaming-inference),
+[Faster Qwen3-TTS](https://github.com/andimarafioti/faster-qwen3-tts),
+[официальные режимы Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS).

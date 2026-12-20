@@ -2,10 +2,10 @@
 import io
 import struct
 import wave
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Literal, Protocol, TypeVar
+from typing import Annotated, Literal, Protocol, TypeVar, runtime_checkable
 from urllib.parse import urlsplit
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -76,6 +76,29 @@ class OutputAudio:
 
     def __post_init__(self):
         validate_wav(self.data, 24000, 300, 14_500_000)
+
+
+def validate_pcm(data: bytes, max_bytes: int):
+    if type(data) is not bytes or not 0 < len(data) <= max_bytes or len(data) % 2:
+        raise ValueError("Invalid PCM chunk")
+
+
+@dataclass(frozen=True, slots=True)
+class PCMInputChunk:
+    """Raw PCM16 little endian, mono 16 kHz, at most two seconds per frame."""
+    data: bytes
+
+    def __post_init__(self):
+        validate_pcm(self.data, 64000)
+
+
+@dataclass(frozen=True, slots=True)
+class PCMOutputChunk:
+    """Raw PCM16 little endian, mono 24 kHz, at most two seconds per frame."""
+    data: bytes
+
+    def __post_init__(self):
+        validate_pcm(self.data, 96000)
 
 
 class Question(ContractModel):
@@ -228,6 +251,23 @@ class SpeechSynthesizer(Protocol):
     async def synthesize(self, request: SpeechRequest) -> OutputAudio: ...
 
 
+@runtime_checkable
+class RecognitionStream(Protocol):
+    async def feed(self, chunk: PCMInputChunk) -> Transcript: ...
+    async def finish(self) -> Transcript: ...
+    async def close(self) -> None: ...
+
+
+@runtime_checkable
+class StreamingSpeechRecognizer(SpeechRecognizer, Protocol):
+    async def open_stream(self) -> RecognitionStream: ...
+
+
+@runtime_checkable
+class StreamingSpeechSynthesizer(SpeechSynthesizer, Protocol):
+    def stream(self, request: SpeechRequest) -> AsyncIterator[PCMOutputChunk]: ...
+
+
 class KnowledgeSource(Protocol):
     async def search(self, request: SearchRequest) -> SearchResult: ...
 
@@ -275,6 +315,43 @@ class ErrorEvent(ContractModel):
 class TurnDoneEvent(ContractModel):
     type: Literal["turn_done"] = "turn_done"
 
+class PartialTranscriptEvent(ContractModel):
+    type: Literal["transcript_partial"] = "transcript_partial"
+    text: str
 
-SessionEvent = ReadyEvent | StatusEvent | TranscriptEvent | AnswerEvent | ErrorEvent | TurnDoneEvent | OutputAudio
+
+class AudioStartEvent(ContractModel):
+    type: Literal["audio_start"] = "audio_start"
+    sample_rate: Literal[24000] = 24000
+    format: Literal["pcm_s16le"] = "pcm_s16le"
+    channels: Literal[1] = 1
+
+
+class AudioEndEvent(ContractModel):
+    type: Literal["audio_end"] = "audio_end"
+
+
+class SpeechStart(ContractModel):
+    type: Literal["speech_start"]
+
+
+class SpeechEnd(ContractModel):
+    type: Literal["speech_end"]
+
+
+class SpeechCancel(ContractModel):
+    type: Literal["speech_cancel"]
+
+
+class TextQuestionEvent(ContractModel):
+    type: Literal["question"]
+    text: QuestionText
+
+
+StreamInputEvent = Annotated[SpeechStart | SpeechEnd | SpeechCancel | TextQuestionEvent, Field(discriminator="type")]
+
+SessionEvent = (
+    ReadyEvent | StatusEvent | TranscriptEvent | AnswerEvent | ErrorEvent | TurnDoneEvent
+    | OutputAudio | PartialTranscriptEvent | AudioStartEvent | AudioEndEvent | PCMOutputChunk
+)
 EventSink = Callable[[SessionEvent], Awaitable[None]]

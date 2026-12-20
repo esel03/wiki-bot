@@ -3,9 +3,9 @@ import logging
 from dataclasses import dataclass
 
 from app.contracts import (
-    AnswerEvent, Component, DialogueEngine, DialogueReply, DialogueRequest, ErrorCode,
+    AnswerEvent, AudioEndEvent, AudioStartEvent, Component, DialogueEngine, DialogueReply, DialogueRequest, ErrorCode,
     ErrorEvent, EventSink, InputAudio, ModuleError, OutputAudio, Question, SpeechRecognizer,
-    SpeechRequest, SpeechSynthesizer, Stage, StatusEvent, Transcript, TranscriptEvent,
+    PCMOutputChunk, SpeechRequest, SpeechSynthesizer, Stage, StatusEvent, StreamingSpeechSynthesizer, Transcript, TranscriptEvent,
     Turn, TurnDoneEvent, require_result,
 )
 
@@ -38,7 +38,9 @@ class VoiceSession:
         self.max_question_chars = max_question_chars
         self._history: tuple[Turn, ...] = ()
 
-    async def process(self, utterance: InputAudio | Question, emit: EventSink) -> None:
+    async def process(
+        self, utterance: InputAudio | Question | Transcript, emit: EventSink, *, stream_audio: bool = False,
+    ) -> None:
         stage: Stage = "ready"
 
         async def progress(state: Stage):
@@ -68,10 +70,25 @@ class VoiceSession:
             turn = Turn(question=question.text, answer=reply.text)
             self._history = (*self._history, turn)[-self.history_turns:]
             await progress("synthesizing")
-            audio = require_result(
-                await self.services.tts.synthesize(SpeechRequest(text=reply.text)), OutputAudio, Component.TTS,
-            )
-            await emit(audio)
+            speech_request = SpeechRequest(text=reply.text)
+            if stream_audio:
+                if not isinstance(self.services.tts, StreamingSpeechSynthesizer):
+                    raise ModuleError(Component.TTS, ErrorCode.UNAVAILABLE)
+                await emit(AudioStartEvent())
+                try:
+                    transmitted = False
+                    async for chunk in self.services.tts.stream(speech_request):
+                        await emit(require_result(chunk, PCMOutputChunk, Component.TTS))
+                        transmitted = True
+                    if not transmitted:
+                        raise ModuleError(Component.TTS, ErrorCode.INVALID_RESPONSE)
+                finally:
+                    await emit(AudioEndEvent())
+            else:
+                audio = require_result(
+                    await self.services.tts.synthesize(speech_request), OutputAudio, Component.TTS,
+                )
+                await emit(audio)
         except ModuleError as error:
             logger.warning("Conversation provider failure at %s: %s", stage, error)
             await emit(ErrorEvent(message=failure_message(stage, error)))

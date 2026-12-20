@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     tts_model: str = "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"
     tts_voice: str = "Ryan"
     audio_timeout: float = Field(default=240, gt=0)
+    stream_audio: bool = False
     llm_api_url: str = "http://127.0.0.1:8080/v1"
     llm_model: str = "gigachat4"
     llm_timeout: float = Field(default=180, gt=0)
