@@ -10,8 +10,15 @@ ARG LLAMA_REF=b7d68b6eb1ff1d08226c0a60f5e3d2d54c83d5aa
 RUN git init && git remote add origin https://github.com/ggml-org/llama.cpp.git \
     && git fetch --depth 1 origin "$LLAMA_REF" && git checkout --detach FETCH_HEAD
 ARG CUDA_ARCHITECTURES=89
-RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
+RUN ln -sf libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
+# CUDA's driver is injected by NVIDIA Container Toolkit at runtime. Use its
+# stub only for the build-time linker, never as the runtime driver.
+RUN --mount=type=cache,id=wiki-llama-build,target=/build-cache \
+    cmake -S . -B /build-cache -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
     -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHITECTURES" -DLLAMA_USE_PREBUILT_UI=OFF \
-    && cmake --build build --config Release --parallel 10 --target llama-server
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs" \
+    && cmake --build /build-cache --config Release --parallel 12 --target llama-server \
+    && mkdir -p /opt/llama-bin && cp -a /build-cache/bin/. /opt/llama-bin/
 
-ENTRYPOINT ["/src/llama.cpp/build/bin/llama-server"]
+ENV LD_LIBRARY_PATH="/opt/llama-bin:${LD_LIBRARY_PATH}"
+ENTRYPOINT ["/opt/llama-bin/llama-server"]
