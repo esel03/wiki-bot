@@ -288,3 +288,21 @@ CERTBOT_BIN=/opt/wiki-certbot/bin/certbot bash deployment/setup-https.sh PUBLIC_
 ```
 
 [Документация Let's Encrypt об IP-сертификатах](https://letsencrypt.org/2026/03/11/shorter-certs-certbot).
+
+### Один командный bootstrap новой GPU ВМ
+
+Для чистой Ubuntu GPU ВМ с NVIDIA-драйвером провайдера и доступными портами
+80/443 достаточно выполнить от root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/esel03/wiki-bot/main/deployment/bootstrap-vm.sh -o /tmp/wiki-bootstrap.sh
+bash /tmp/wiki-bootstrap.sh PUBLIC_IPV4
+```
+
+Скрипт самостоятельно устанавливает Docker/Compose, NVIDIA Container Toolkit,
+Nginx и актуальный Certbot, клонирует проект, выбирает CUDA-архитектуру GPU,
+скачивает и проверяет GGUF по SHA-256, собирает все контейнеры, выпускает
+IP-сертификат и ожидает готовности всех сервисов. CUDA toolkit на хосте
+устанавливать не требуется: CUDA 12.8 и компилятор входят в Docker-образ.
+Ревизия llama.cpp зафиксирована на проверяемом коммите поддержки GigaChat4.
+При повторном запуске используются существующие веса, сертификат и кеш сборки.

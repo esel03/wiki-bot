@@ -6,11 +6,12 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 
 WORKDIR /src/llama.cpp
 # The official GigaChat4 model card recommends this architecture-support PR.
-ARG LLAMA_REF=pull/32767/head
+ARG LLAMA_REF=b7d68b6eb1ff1d08226c0a60f5e3d2d54c83d5aa
 RUN git init && git remote add origin https://github.com/ggml-org/llama.cpp.git \
     && git fetch --depth 1 origin "$LLAMA_REF" && git checkout --detach FETCH_HEAD
+ARG CUDA_ARCHITECTURES=89
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
-    -DCMAKE_CUDA_ARCHITECTURES=89 -DLLAMA_USE_PREBUILT_UI=OFF \
+    -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHITECTURES" -DLLAMA_USE_PREBUILT_UI=OFF \
     && cmake --build build --config Release --parallel 10 --target llama-server
 
 ENTRYPOINT ["/src/llama.cpp/build/bin/llama-server"]
