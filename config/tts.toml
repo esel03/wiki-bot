@@ -1,4 +1,4 @@
-# Copy to tts.toml for local changes. The worker reloads the active profile
+# Developer-owned, versioned configuration. The worker reloads the active profile
 # at the start of every utterance.
 active = "studio"
 
@@ -20,8 +20,15 @@ model = "qwen-fast-clone"
 language = "Russian"
 speed = 1.0
 reference_audio = "tts-assets/demo.wav"
-# File-only cloning uses the speaker embedding. For better reproduction set
-# x_vector_only = false and provide the exact text of the recording.
+# The included demo is a synthetic Qwen test voice, not a user recording.
+x_vector_only = false
+reference_text = "Когда Юрий Гагарин полетел в космос?"
+
+[profiles.clone-file]
+model = "qwen-fast-clone"
+language = "Russian"
+speed = 1.0
+reference_audio = "tts-assets/demo.wav"
 x_vector_only = true
 reference_text = ""
 

@@ -313,12 +313,13 @@ IP-сертификат и ожидает готовности всех серв
 `SpeechRequest -> OutputAudio` сохранён. Параметры модели, тембра, скорости,
 манеры и клонирования считаются деталями реализации TTS.
 
-Файлы в каталоге `config/`:
+Файлы в каталоге `config/` хранятся в Git:
 
-- `tts.example.toml` — штатные профили (CustomVoice, VoiceDesign, Base и резервный native).
-- `tts-models.example.toml` — каталог поддерживаемых моделей и возможностей.
-- `tts.toml` и `tts-models.toml` — локальные переопределения разработчика, исключены из Git.
-- `tts-assets/` — личные эталонные записи, исключены из Git и Docker build context.
+- `tts.toml` — штатные профили (CustomVoice, VoiceDesign, Base и резервный native).
+- `tts-models.toml` — каталог поддерживаемых моделей и возможностей.
+- `tts-assets/demo.wav` — синтетическая тестовая запись Ryan для клонирования.
+- `stt.env`, `llm.env`, `tts.env`, `dialogue.env`, `wiki.env` — настройки соответствующих модулей и транспорта.
+- `.env` в корне — локальные переопределения и секреты, исключён из Git.
 
 Docker монтирует весь каталог как read-only для речевого контейнера. Изменения
 файлов становятся видны на следующей реплике, перезапуск веб-сервера не нужен.
@@ -332,8 +333,6 @@ Qwen Python API остаётся доступен в профилях `qwen-nati
 На ВМ в `/opt/wiki-bot`:
 
 ```sh
-cp -n config/tts.example.toml config/tts.toml
-cp -n config/tts-models.example.toml config/tts-models.toml
 docker compose exec -T tts python -m app.tts_admin list
 ```
 
@@ -381,6 +380,7 @@ reference_text = ""
 
 С другого компьютера демку можно передать SFTP/SCP на ВМ. Публичный сайт не
 выставляет endpoint для изменения профиля или загрузки эталонной записи.
+Файлы конфигурации и выбранные эталонные записи можно коммитить в Git.
 
 ### Прослушивание демки независимо от диалога
 
@@ -389,8 +389,8 @@ docker compose exec -T tts python -m app.tts_admin validate
 docker compose exec -T tts python -m app.tts_admin preview --text "Привет! Проверяем голос." > demo-output.wav
 ```
 
-Для стороннего OpenAI-совместимого TTS добавь запись в локальный
-`tts-models.toml` с `engine = "http"`, `mode = "custom"`, `model` и
+Для стороннего OpenAI-совместимого TTS добавь запись в
+`config/tts-models.toml` с `engine = "http"`, `mode = "custom"`, `model` и
 `endpoint` (полный URL /v1/audio/speech). Нативный WAV приводится к
 контрактному PCM16 WAV 24 кГц, скорость применяется после генерации.
 При необходимости `api_key_env` указывает имя переменной окружения с ключом,

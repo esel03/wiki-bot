@@ -19,12 +19,13 @@ class VoiceProfiles(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         root = Path(__file__).resolve().parents[1] / "config"
-        for name in ("tts.example.toml", "tts-models.example.toml"):
+        for name in ("tts.toml", "tts-models.toml"):
             shutil.copyfile(root / name, self.directory / name)
+        self.example = (self.directory / "tts.toml").read_text()
 
     def set_active(self, name):
         path = self.directory / "tts.toml"
-        example = (self.directory / "tts.example.toml").read_text()
+        example = self.example
         path.write_text(example.replace('active = "studio"', f'active = "{name}"'))
 
     def test_default_and_model_switch(self):
@@ -40,7 +41,7 @@ class VoiceProfiles(unittest.TestCase):
         self.assertFalse(load_voice(self.directory).model.streaming)
 
     def test_clone_file_only_and_private_path(self):
-        self.set_active("clone")
+        self.set_active("clone-file")
         with self.assertRaises(ValueError):
             load_voice(self.directory)
         assets = self.directory / "tts-assets"

@@ -10,6 +10,3 @@ __pycache__/
 .DS_Store
 logs/
 *.gguf
-config/tts.toml
-config/tts-models.toml
-config/tts-assets/
