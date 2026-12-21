@@ -2,7 +2,7 @@
 import io
 import struct
 import wave
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Literal, Protocol, TypeVar, runtime_checkable
@@ -14,6 +14,7 @@ MAX_QUESTION_CHARS = 2000
 MAX_INPUT_SECONDS = 60
 MAX_INPUT_BYTES = 2_000_000
 MAX_ANSWER_CHARS = 1000
+MAX_ANSWER_FRAGMENTS = 8
 
 
 class ContractModel(BaseModel):
@@ -202,7 +203,7 @@ class DialogueReply(ContractModel):
     sources: Annotated[tuple[Source, ...], Field(max_length=3)] = ()
 
 
-PromptStage = Literal["plan", "answer"]
+PromptStage = Literal["plan", "answer", "answer_stream"]
 DialogueStage = Literal["planning", "searching", "answering"]
 Stage = Literal["ready", "transcribing", "planning", "searching", "answering", "synthesizing"]
 Progress = Callable[[DialogueStage], Awaitable[None]]
@@ -282,8 +283,20 @@ class LanguageModel(Protocol):
     async def answer(self, request: AnswerRequest) -> Answer: ...
 
 
+@runtime_checkable
+class StreamingLanguageModel(LanguageModel, Protocol):
+    """Complete, independently attributable phrases in spoken order; normal EOF commits the answer."""
+
+    def stream_answer(self, request: AnswerRequest) -> AsyncGenerator[Answer, None]: ...
+
+
 class DialogueEngine(Protocol):
     async def respond(self, request: DialogueRequest, progress: Progress) -> DialogueReply: ...
+
+
+@runtime_checkable
+class StreamingDialogueEngine(DialogueEngine, Protocol):
+    def stream_reply(self, request: DialogueRequest, progress: Progress) -> AsyncGenerator[DialogueReply, None]: ...
 
 
 # WebSocket v1 keeps the original wire format, with JSON events and binary WAV.
@@ -305,6 +318,11 @@ class AnswerEvent(ContractModel):
     type: Literal["answer"] = "answer"
     text: AnswerText
     sources: tuple[Source, ...]
+
+
+class PartialAnswerEvent(ContractModel):
+    type: Literal["answer_partial"] = "answer_partial"
+    text: AnswerText
 
 
 class ErrorEvent(ContractModel):
@@ -352,6 +370,6 @@ StreamInputEvent = Annotated[SpeechStart | SpeechEnd | SpeechCancel | TextQuesti
 
 SessionEvent = (
     ReadyEvent | StatusEvent | TranscriptEvent | AnswerEvent | ErrorEvent | TurnDoneEvent
-    | OutputAudio | PartialTranscriptEvent | AudioStartEvent | AudioEndEvent | PCMOutputChunk
+    | OutputAudio | PartialTranscriptEvent | PartialAnswerEvent | AudioStartEvent | AudioEndEvent | PCMOutputChunk
 )
 EventSink = Callable[[SessionEvent], Awaitable[None]]

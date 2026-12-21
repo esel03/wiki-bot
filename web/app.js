@@ -350,6 +350,7 @@ async function start() {
         if (event.state !== "ready") state(event.state);
         break;
       case "transcript_partial": $("partial").textContent = event.text; break;
+      case "answer_partial": $("partial").textContent = "Вики: " + event.text; break;
       case "transcript":
         $("partial").textContent = "";
         addMessage("Ты", event.text);
@@ -361,9 +362,13 @@ async function start() {
           current.pcm.finish();
         }
         break;
-      case "answer": addMessage("Вики", event.text, event.sources); break;
+      case "answer":
+        $("partial").textContent = "";
+        addMessage("Вики", event.text, event.sources);
+        break;
       case "error": notice(event.message); break;
       case "turn_done":
+        $("partial").textContent = "";
         if (current.pcm) {
           current.pcm.ended = true;
           current.pcm.finish();

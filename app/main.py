@@ -83,7 +83,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             await socket.close(code=1008)
             return
         await socket.accept()
-        session = VoiceSession(app.state.services, settings.history_turns, settings.max_question_chars)
+        session = VoiceSession(
+            app.state.services, settings.history_turns, settings.max_question_chars,
+            stream_answer=settings.stream_answer,
+        )
 
         async def emit(event: SessionEvent):
             await send_event(socket, event)
