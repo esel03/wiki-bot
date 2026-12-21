@@ -1,0 +1,22 @@
+# Russian General voices and roles for SpeechKit v3.
+# https://aistudio.yandex.ru/ru/docs/speechkit/tts/voices
+# An empty configured role uses the voice's default role.
+[voices]
+filipp = []
+ermil = ["neutral", "good"]
+jane = ["neutral", "good", "evil"]
+omazh = ["neutral", "evil"]
+zahar = ["neutral", "good"]
+dasha = ["neutral", "good", "friendly"]
+julia = ["neutral", "strict"]
+lera = ["neutral", "friendly"]
+masha = ["good", "strict", "friendly"]
+marina = ["neutral", "whisper", "friendly"]
+alexander = ["neutral", "good"]
+kirill = ["neutral", "strict", "good"]
+anton = ["neutral", "good"]
+madi_ru = []
+saule_ru = ["neutral", "strict", "whisper"]
+zamira_ru = ["neutral", "strict", "friendly"]
+zhanar_ru = ["neutral", "strict", "friendly"]
+yulduz_ru = ["neutral", "strict", "friendly", "whisper"]

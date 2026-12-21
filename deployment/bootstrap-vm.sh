@@ -63,6 +63,11 @@ if [[ ! -e .env ]]; then
     printf 'WIKI_USER_AGENT=%s\n' "${WIKI_USER_AGENT:-WikiVoice/0.1 (https://github.com/esel03/wiki-bot)}" > .env
     umask 022
 fi
+speechkit_env="${SPEECHKIT_ENV_FILE:-/root/.wiki-speechkit.env}"
+if [[ -f "$speechkit_env" && ! -e .env.speechkit ]]; then
+    install -m 600 "$speechkit_env" .env.speechkit
+fi
+bash deployment/apply-tts-config.sh --check
 
 export CUDA_ARCHITECTURES
 CUDA_ARCHITECTURES="$(nvidia-smi --id=0 --query-gpu=compute_cap --format=csv,noheader | tr -d '.[:space:]')"
@@ -94,9 +99,9 @@ if [[ ! -x "$certbot_bin" ]]; then
 fi
 
 CERTBOT_BIN="$certbot_bin" bash deployment/setup-https.sh "$public_ip"
-docker compose config --quiet
-docker compose build
-docker compose up -d --wait --wait-timeout 1800
+docker compose build llm stt
+docker compose up -d --wait --wait-timeout 1800 llm stt
+bash deployment/apply-tts-config.sh --build
 docker compose ps
 curl --fail --silent --show-error "https://$public_ip/health"
 printf '\nWiki Voice is ready at https://%s\n' "$public_ip"

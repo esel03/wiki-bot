@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import asyncio
 import struct
 
@@ -26,8 +26,9 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with httpx.AsyncClient() as client:
-            app.state.services = services or build_services(client, settings)
+        async with AsyncExitStack() as stack:
+            client = await stack.enter_async_context(httpx.AsyncClient())
+            app.state.services = services or await stack.enter_async_context(build_services(client, settings))
             if settings.stream_audio and settings.server_vad:
                 app.state.detector_factory = detector_factory or build_detector_factory(settings)
             yield

@@ -1,6 +1,7 @@
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.contracts import MAX_INPUT_BYTES, MAX_QUESTION_CHARS
@@ -17,6 +18,17 @@ class Settings(BaseSettings):
     stt_model: str = "mlx-community/Qwen3-ASR-0.6B-8bit"
     tts_model: str = "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"
     tts_voice: str = "Ryan"
+    tts_provider: Literal["qwen", "speechkit"] = "qwen"
+    yc_speechkit_api_key: SecretStr | None = None
+    speechkit_tts_model: Literal["general"] = "general"
+    speechkit_tts_voice: str = "masha"
+    speechkit_tts_role: str = "friendly"
+    speechkit_tts_speed: float = Field(default=1.0, ge=0.1, le=3.0)
+    speechkit_tts_pitch_shift: float = Field(default=0.0, ge=-1000, le=1000)
+    speechkit_tts_remote_sample_rate: int = 24000
+    speechkit_tts_timeout: float = Field(default=60, gt=0)
+    speechkit_tts_max_concurrent: int = Field(default=8, ge=1)
+    speechkit_voices_path: Path = ROOT / "config/speechkit-voices.toml"
     audio_timeout: float = Field(default=240, gt=0)
     stream_audio: bool = False
     stream_answer: bool = False
@@ -39,3 +51,10 @@ class Settings(BaseSettings):
     max_question_chars: int = Field(default=MAX_QUESTION_CHARS, gt=0, le=MAX_QUESTION_CHARS)
     history_turns: int = Field(default=12, gt=0)
     prompts_dir: Path = ROOT / "prompts"
+
+    @field_validator("speechkit_tts_remote_sample_rate")
+    @classmethod
+    def valid_speechkit_rate(cls, value: int) -> int:
+        if value not in (8000, 16000, 22050, 24000, 48000):
+            raise ValueError("Unsupported SpeechKit sample rate")
+        return value

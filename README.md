@@ -20,13 +20,13 @@ flowchart TD
     D -->|Вопрос и статьи| L
     L -->|Ответ + ID источников| D
     D --> F
-    F --> T["TTS · Qwen3-TTS"]
+    F --> T["TTS · SpeechKit / Qwen3-TTS"]
     T -->|PCM16 24 кГц по чанкам| F
     F -->|Ответ, источники и аудио| B
     B -->|Озвучивание| U
 ```
 
-FastAPI управляет разговором. llama-server держит GigaChat4-37B-A4B в памяти, а отдельные речевые воркеры Qwen обслуживают STT и TTS через HTTP. На Mac речевые модели можно обслуживать одним процессом MLX Audio. Браузер обслуживается тем же FastAPI. Каждый разговор привязан к одному WebSocket.
+FastAPI управляет разговором. llama-server держит GigaChat4-37B-A4B в памяти. STT обслуживает речевой воркер Qwen через HTTP. Активный TTS — облачный SpeechKit через потоковый gRPC; локальный Qwen TTS доступен по конфигурации. На Mac речевые модели можно обслуживать одним процессом MLX Audio. Браузер обслуживается тем же FastAPI. Каждый разговор привязан к одному WebSocket.
 
 ## Модули
 
@@ -50,6 +50,8 @@ audio_tts/
 │   ├── speech_server.py  # Речевые воркеры Qwen для Linux
 │   ├── stt.py            # Адаптер распознавания речи
 │   ├── tts.py            # Адаптер синтеза речи
+│   ├── speechkit_tts.py  # Потоковый gRPC TTS и адаптация PCM
+│   ├── pcm.py            # Общий контракт WAV и PCM24 кГц
 │   ├── tts_worker.py     # Загрузка и потоковый синтез моделей
 │   ├── tts_profile.py    # Валидация профилей и каталога TTS
 │   └── tts_admin.py      # Проверка настроек и генерация демо
@@ -159,7 +161,7 @@ flowchart TD
 3. FastAPI передаёт фрагменты аудио в Qwen3-ASR во время речи. В интерфейсе появляются частичные гипотезы; завершение фразы фиксирует итоговый текст вопроса.
 4. GigaChat читает тематический промпт и до 12 последних реплик вопрос + ответ. Он выбирает поиск, уточнение, реакцию на обычную реплику или возврат к заданной теме.
 5. Если нужны факты, сервис Wikipedia находит до трёх статей и получает первые 12 000 символов их текста. GigaChat формулирует ответ по этим выдержкам.
-6. FastAPI проверяет ID источников каждого завершённого фрагмента ответа, передаёт фрагменты в очередь Qwen3-TTS и продолжает получать текст от GigaChat. Браузер начинает воспроизведение по мере получения PCM-чанков.
+6. FastAPI проверяет ID источников каждого завершённого фрагмента ответа, передаёт фрагменты в очередь выбранного TTS и продолжает получать текст от GigaChat. Браузер начинает воспроизведение по мере получения PCM-чанков.
 7. Во время обработки и воспроизведения микрофон продолжает передавать PCM. При подтверждённой новой речи сервер отменяет старый ход и открывает новый поток STT.
 
 Если остановиться посреди собственной реплики дольше порога VAD, система воспримет это как завершение вопроса. Порог настраивается в `config/vad.env`. Семантическое определение конца фразы может подключаться через контракт детектора реплик.
@@ -182,7 +184,8 @@ flowchart TD
 ## Почему эти речевые модели
 
 - **Qwen3-ASR 0.6B** поддерживает русский язык, доступна в открытых весах, работает на Apple Silicon с MLX. В качестве альтернативы можно подключить Whisper large-v3-turbo или NVIDIA Parakeet TDT 0.6B v3. [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR), [модель для MLX](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-8bit).
-- **Qwen3-TTS 1.7B CustomVoice** — активная модель для русского языка и управления манерой речи. Каталог TTS также включает варианты 0.6B, Base и VoiceDesign. [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS).
+- **Yandex SpeechKit General** — активный облачный TTS, стандартный голос `masha`, амплуа `friendly`. [SpeechKit](https://aistudio.yandex.ru/ru/docs/speechkit/tts/api/tts-streaming).
+- **Qwen3-TTS 1.7B CustomVoice** — локальная альтернатива для русского языка и управления манерой речи. Каталог включает варианты 0.6B, Base и VoiceDesign. [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS).
 - **MLX Audio** предоставляет совместимый с OpenAI Audio API транспорт для этих моделей на Mac. [Документация](https://github.com/Neywa-Labs/mlx-audio/blob/main/docs/guides/web-ui-api-server.md).
 - **SaluteSpeech** был отдельным речевым сервисом Сбера. Согласно документации от 26 ноября 2026 года, работа старого API прекращена после 30 ноября. Для новых подключений выбираем локальные модели. [Документация Сбера](https://developers.sber.ru/docs/ru/policies/salutespeech-agreement).
 
@@ -279,11 +282,13 @@ TTS_MODEL=Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
 ### Docker Compose (NVIDIA GPU)
 
 На Linux с Docker Compose и NVIDIA Container Toolkit помести Q4_K_M GGUF в
-`/opt/wiki-models/gigachat4-q4_k_m.gguf`, создай `.env` с контактом Wikimedia и выполни:
+`/opt/wiki-models/gigachat4-q4_k_m.gguf`, создай `.env` с контактом Wikimedia,
+а для SpeechKit — закрытый `.env.speechkit` с ключом, и выполни:
 
 ```sh
-docker compose build
-docker compose up -d
+docker compose build llm stt
+docker compose up -d --wait llm stt
+bash deployment/apply-tts-config.sh --build
 docker compose ps
 ```
 
@@ -305,7 +310,9 @@ CERTBOT_BIN=/opt/wiki-certbot/bin/certbot bash deployment/setup-https.sh PUBLIC_
 ### Один командный bootstrap новой GPU ВМ
 
 Для чистой Ubuntu GPU ВМ с NVIDIA-драйвером провайдера и доступными портами
-80/443 достаточно выполнить от root:
+80/443 размести закрытый файл окружения SpeechKit `/root/.wiki-speechkit.env`
+с переменной `YC_SPEECHKIT_API_KEY` (или выбери локальный Qwen в `config/tts.env`).
+Выполни от root:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/esel03/wiki-bot/main/deployment/bootstrap-vm.sh -o /tmp/wiki-bootstrap.sh
@@ -314,13 +321,60 @@ bash /tmp/wiki-bootstrap.sh PUBLIC_IPV4
 
 Скрипт самостоятельно устанавливает Docker/Compose, NVIDIA Container Toolkit,
 Nginx и актуальный Certbot, клонирует проект, выбирает CUDA-архитектуру GPU,
-скачивает и проверяет GGUF по SHA-256, собирает все контейнеры, выпускает
+скачивает и проверяет GGUF по SHA-256, собирает контейнеры выбранных модулей, выпускает
 IP-сертификат и ожидает готовности всех сервисов. CUDA toolkit на хосте
 устанавливать не требуется: CUDA 12.8 и компилятор входят в Docker-образ.
 Ревизия llama.cpp зафиксирована на проверяемом коммите поддержки GigaChat4.
 При повторном запуске используются существующие веса, сертификат и кеш сборки.
 
-## Конфигурация TTS
+## Выбор TTS-провайдера
+
+Основная конфигурация выбора находится в `config/tts.env`.
+
+```dotenv
+TTS_PROVIDER=speechkit
+SPEECHKIT_TTS_MODEL=general
+SPEECHKIT_TTS_VOICE=masha
+SPEECHKIT_TTS_ROLE=friendly
+SPEECHKIT_TTS_SPEED=1.0
+SPEECHKIT_TTS_PITCH_SHIFT=0.0
+SPEECHKIT_TTS_REMOTE_SAMPLE_RATE=24000
+SPEECHKIT_TTS_TIMEOUT=60
+SPEECHKIT_TTS_MAX_CONCURRENT=8
+```
+
+Русскоязычные стандартные голоса и амплуа перечислены в
+`config/speechkit-voices.toml`. Пустое значение амплуа выбирает настройку
+голоса по умолчанию. Поле `SPEECHKIT_TTS_MAX_CONCURRENT` ограничивает число
+одновременно выполняющихся RPC; дневной лимит расходов приложения отключён.
+SpeechKit тарифицирует запросы, в том числе пофразовый синтез. [Тарифы](https://aistudio.yandex.ru/ru/docs/speechkit/pricing).
+
+Ключ сервисного аккаунта с ролью `ai.speechkit-tts.user` и scope
+`yc.ai.speechkitTts.execute` хранится на ВМ в `.env.speechkit` (режим 0600).
+В Git включён пустой `.env.speechkit.example`. Боевая переменная
+`YC_SPEECHKIT_API_KEY` передаётся только web-контейнеру, а файл секрета
+исключён из Git и Docker-контекста. [Авторизация](https://aistudio.yandex.ru/ru/docs/speechkit/quickstart/tts-quickstart-v3).
+
+При изменении `TTS_PROVIDER` или параметров голоса выполни:
+
+```sh
+bash deployment/apply-tts-config.sh
+```
+
+На `speechkit` скрипт запускает web с облачным адаптером и останавливает
+локальный GPU-контейнер TTS после прохождения healthcheck. Для возврата
+к локальному режиму укажи `TTS_PROVIDER=qwen` и запусти тот же скрипт.
+Он поднимает профиль `qwen-tts`, ждёт готовности модели, затем пересоздаёт web.
+Веса и образы Qwen сохраняются. Флаг `--build` пересобирает выбранные образы.
+
+Адаптер `app/speechkit_tts.py` открывает один TLS gRPC-канал на время жизни
+приложения. Каждый `SpeechRequest` получает собственный отменяемый RPC и
+потоковый конвертер PCM. Нативные 24 кГц подтверждены реальным RPC. При выборе иной частоты применяется непрерывный ресемплинг. На выходе сохраняются `PCMOutputChunk` (mono 24 кГц)
+и `OutputAudio` (полный WAV), поэтому очередь LLM, серверный VAD и barge-in
+используют прежние контракты. При отмене хода активный RPC закрывается,
+а следующий ход использует общий канал. [StreamSynthesis API](https://aistudio.yandex.ru/ru/docs/speechkit/tts-v3/api-ref/grpc/Synthesizer/streamSynthesis).
+
+## Конфигурация локального Qwen TTS
 
 Текущий профиль управляется непосредственно TTS-воркером. Основной контракт
 `SpeechRequest -> OutputAudio` сохранён. Параметры модели, тембра, скорости,
@@ -425,7 +479,7 @@ Legacy endpoint `/ws` продолжает принимать завершённ
 - `speech_cancel` освобождает состояние и завершает ход без ответа.
 - `question` с полем `text` поддерживает текстовый вопрос.
 - `answer_partial` содержит накопленный проверенный текст ответа при включённом `STREAM_ANSWER`. `answer` передаёт итоговую реплику и ссылки. `audio_start` сообщает PCM16 mono 24 кГц и может предшествовать итоговому `answer`.
-- Далее поступают бинарные PCM-чанки по мере декодирования Faster Qwen. `audio_end` и `turn_done` завершают передачу. Браузер ставит буферы в один AudioContext с непрерывной временной шкалой и включается на прослушивание лишь после окончания последнего буфера.
+- Далее поступают бинарные PCM-чанки по мере получения от выбранного TTS. `audio_end` и `turn_done` завершают передачу. Браузер ставит буферы в один AudioContext с непрерывной временной шкалой и включается на прослушивание лишь после окончания последнего буфера.
 
 На Linux ASR использует официальный streaming backend Qwen через vLLM.
 Альтернативный `STT_ENGINE=transformers` поддерживает обновление частичного

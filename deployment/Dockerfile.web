@@ -9,6 +9,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ app/
 COPY config/vad-assets/ config/vad-assets/
+COPY config/speechkit-voices.toml config/speechkit-voices.toml
 COPY prompts/ prompts/
 COPY web/ web/
 COPY tests/ tests/

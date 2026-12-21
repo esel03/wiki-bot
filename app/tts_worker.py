@@ -8,7 +8,6 @@ import queue
 import subprocess
 import threading
 import sys
-import wave
 from collections.abc import Iterator
 from math import gcd
 from pathlib import Path
@@ -16,23 +15,10 @@ from pathlib import Path
 import httpx
 
 from app.contracts import OutputAudio, SpeechRequest
+from app.pcm import MAX_OUTPUT_PCM_BYTES as MAX_OUTPUT_BYTES, OUTPUT_RATE as RATE, pcm_wave
 from app.tts_profile import ActiveVoice, load_voice
 
 logger = logging.getLogger(__name__)
-RATE = 24000
-MAX_OUTPUT_BYTES = 14_400_000
-
-
-def pcm_wave(data: bytes) -> OutputAudio:
-    if not data or len(data) % 2:
-        raise ValueError("Invalid generated PCM")
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as stream:
-        stream.setnchannels(1)
-        stream.setsampwidth(2)
-        stream.setframerate(RATE)
-        stream.writeframes(data)
-    return OutputAudio(buffer.getvalue())
 
 
 def waveform_pcm(samples, rate: int) -> bytes:
