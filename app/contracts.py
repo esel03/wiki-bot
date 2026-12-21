@@ -102,6 +102,44 @@ class PCMOutputChunk:
         validate_pcm(self.data, 96000)
 
 
+@dataclass(frozen=True, slots=True)
+class UtteranceStarted:
+    audio: PCMInputChunk
+
+
+@dataclass(frozen=True, slots=True)
+class UtteranceAudio:
+    audio: PCMInputChunk
+
+
+@dataclass(frozen=True, slots=True)
+class UtteranceEnded:
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class UtteranceLimit:
+    pass
+
+
+UtteranceSignal = UtteranceStarted | UtteranceAudio | UtteranceEnded | UtteranceLimit
+
+
+class VoiceActivityDetector(Protocol):
+    """One 32 ms PCM16/16 kHz frame; independent recurrent state per conversation."""
+
+    def probability(self, frame: PCMInputChunk) -> float: ...
+
+
+class UtteranceDetector(Protocol):
+    """Continuous input, ordered speech-boundary and speech-audio signals."""
+
+    def feed(self, chunk: PCMInputChunk, *, assistant_active: bool = False) -> tuple[UtteranceSignal, ...]: ...
+
+
+DetectorFactory = Callable[[], UtteranceDetector]
+
+
 class Question(ContractModel):
     text: QuestionText
 
@@ -149,9 +187,15 @@ class Turn(ContractModel):
     answer: AnswerText
 
 
+class InterruptedTurn(ContractModel):
+    question: QuestionText
+    heard_text: Annotated[str, Field(max_length=MAX_ANSWER_CHARS)]
+
+
 class DialogueRequest(ContractModel):
     question: Question
     history: tuple[Turn, ...]
+    interrupted: InterruptedTurn | None = None
 
 
 class AnswerRequest(DialogueRequest):
@@ -210,6 +254,7 @@ Progress = Callable[[DialogueStage], Awaitable[None]]
 
 
 class Component(StrEnum):
+    VAD = "vad"
     STT = "stt"
     TTS = "tts"
     LLM = "llm"
@@ -349,6 +394,50 @@ class AudioEndEvent(ContractModel):
     type: Literal["audio_end"] = "audio_end"
 
 
+class SegmentStartEvent(ContractModel):
+    type: Literal["segment_start"] = "segment_start"
+    index: Annotated[int, Field(ge=1, le=MAX_ANSWER_FRAGMENTS)]
+    text: AnswerText
+
+
+class SegmentEndEvent(ContractModel):
+    type: Literal["segment_end"] = "segment_end"
+    index: Annotated[int, Field(ge=1, le=MAX_ANSWER_FRAGMENTS)]
+
+
+class TurnStartedEvent(ContractModel):
+    type: Literal["turn_started"] = "turn_started"
+    mode: Literal["voice", "text"]
+
+
+class SpeechEndedEvent(ContractModel):
+    type: Literal["speech_ended"] = "speech_ended"
+
+
+class TurnCancelledEvent(ContractModel):
+    type: Literal["turn_cancelled"] = "turn_cancelled"
+    heard_text: Annotated[str, Field(max_length=MAX_ANSWER_CHARS)] = ""
+
+
+TurnID = Annotated[int, Field(ge=1, le=2**32 - 1)]
+
+
+class SegmentPlayedEvent(ContractModel):
+    type: Literal["segment_played"] = "segment_played"
+    turn_id: TurnID
+    index: Annotated[int, Field(ge=1, le=MAX_ANSWER_FRAGMENTS)]
+
+
+class PlaybackDoneEvent(ContractModel):
+    type: Literal["playback_done"] = "playback_done"
+    turn_id: TurnID
+
+
+class StopTurnEvent(ContractModel):
+    type: Literal["stop"] = "stop"
+    turn_id: TurnID
+
+
 class SpeechStart(ContractModel):
     type: Literal["speech_start"]
 
@@ -367,9 +456,13 @@ class TextQuestionEvent(ContractModel):
 
 
 StreamInputEvent = Annotated[SpeechStart | SpeechEnd | SpeechCancel | TextQuestionEvent, Field(discriminator="type")]
+ContinuousInputEvent = Annotated[TextQuestionEvent | SegmentPlayedEvent | PlaybackDoneEvent | StopTurnEvent, Field(discriminator="type")]
 
 SessionEvent = (
     ReadyEvent | StatusEvent | TranscriptEvent | AnswerEvent | ErrorEvent | TurnDoneEvent
     | OutputAudio | PartialTranscriptEvent | PartialAnswerEvent | AudioStartEvent | AudioEndEvent | PCMOutputChunk
+    | SegmentStartEvent | SegmentEndEvent
 )
 EventSink = Callable[[SessionEvent], Awaitable[None]]
+ContinuousEvent = SessionEvent | TurnStartedEvent | SpeechEndedEvent | TurnCancelledEvent
+ContinuousEventSink = Callable[[int, ContinuousEvent], Awaitable[None]]

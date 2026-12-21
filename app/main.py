@@ -1,23 +1,35 @@
 from contextlib import asynccontextmanager
+import asyncio
+import struct
 
 import httpx
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
+from pydantic import TypeAdapter
 
-from app.bootstrap import build_services
+from app.bootstrap import build_detector_factory, build_services
 from app.config import ROOT, Settings
-from app.contracts import ErrorEvent, InputAudio, OutputAudio, PCMOutputChunk, Question, ReadyEvent, SessionEvent
+from app.contracts import (
+    ContinuousEvent, ContinuousInputEvent, DetectorFactory, ErrorEvent, InputAudio, ModuleError,
+    OutputAudio, PCMInputChunk, PCMOutputChunk, Question, ReadyEvent, SessionEvent,
+)
+from app.conversation import ContinuousConversation
 from app.session import Services, VoiceSession
 from app.stream_session import StreamingTurn
 
 
-def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
+CONTINUOUS_INPUT = TypeAdapter(ContinuousInputEvent)
+
+
+def create_app(settings: Settings | None = None, services: Services | None = None, detector_factory: DetectorFactory | None = None) -> FastAPI:
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         async with httpx.AsyncClient() as client:
             app.state.services = services or build_services(client, settings)
+            if settings.stream_audio and settings.server_vad:
+                app.state.detector_factory = detector_factory or build_detector_factory(settings)
             yield
 
     app = FastAPI(title="Wiki Voice", lifespan=lifespan)
@@ -28,7 +40,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     @app.get("/capabilities")
     async def capabilities():
-        return {"stream_audio": settings.stream_audio}
+        result = {"stream_audio": settings.stream_audio}
+        if settings.stream_audio and settings.server_vad:
+            result["server_vad"] = True
+        return result
 
     def valid_origin(socket: WebSocket) -> bool:
         origin = socket.headers.get("origin")
@@ -104,6 +119,50 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             return
         finally:
             await turn.close_stream()
+
+    @app.websocket("/ws/v3")
+    async def continuous_conversation(socket: WebSocket):
+        if not (settings.stream_audio and settings.server_vad) or not valid_origin(socket):
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        session = VoiceSession(
+            app.state.services, settings.history_turns, settings.max_question_chars,
+            stream_answer=settings.stream_answer,
+        )
+
+        wire_lock = asyncio.Lock()
+
+        async def emit(turn_id: int, event: ContinuousEvent):
+            async with wire_lock:
+                if isinstance(event, PCMOutputChunk):
+                    await socket.send_bytes(struct.pack("!I", turn_id) + event.data)
+                else:
+                    await socket.send_json({**event.model_dump(mode="json"), "turn_id": turn_id})
+
+        runtime = ContinuousConversation(session, app.state.detector_factory(), emit, barge_in=settings.barge_in_enabled)
+        try:
+            await emit(0, ReadyEvent())
+            while True:
+                message = await socket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                data = message.get("bytes")
+                try:
+                    if data is not None:
+                        await runtime.feed(PCMInputChunk(data))
+                    else:
+                        await runtime.control(CONTINUOUS_INPUT.validate_json(message.get("text") or ""))
+                except ValueError:
+                    await emit(0, ErrorEvent(message="Некорректное голосовое сообщение."))
+                except ModuleError:
+                    await emit(0, ErrorEvent(message="Детектор речи недоступен. Начни разговор снова."))
+                    await socket.close(code=1011)
+                    return
+        except (WebSocketDisconnect, RuntimeError):
+            return
+        finally:
+            await runtime.close()
 
     vendor = ROOT / "node_modules"
     vad = vendor / "@ricky0123" / "vad-web" / "dist"

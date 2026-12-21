@@ -89,6 +89,7 @@ services:
       - config/stt.env
       - config/tts.env
       - config/dialogue.env
+      - config/vad.env
       - config/wiki.env
       - .env
     restart: unless-stopped

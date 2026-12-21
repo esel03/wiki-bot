@@ -20,6 +20,16 @@ class Settings(BaseSettings):
     audio_timeout: float = Field(default=240, gt=0)
     stream_audio: bool = False
     stream_answer: bool = False
+    server_vad: bool = False
+    barge_in_enabled: bool = True
+    vad_provider: str = "silero"
+    vad_model_path: Path = ROOT / "config/vad-assets/silero_vad_v5.onnx"
+    vad_speech_threshold: float = Field(default=0.6, gt=0, le=1)
+    vad_end_threshold: float = Field(default=0.35, ge=0, lt=1)
+    vad_barge_in_threshold: float = Field(default=0.7, gt=0, le=1)
+    vad_min_speech_ms: int = Field(default=250, ge=32, le=1000)
+    vad_end_silence_ms: int = Field(default=1800, ge=64, le=5000)
+    vad_pre_roll_ms: int = Field(default=500, ge=0, le=900)
     llm_api_url: str = "http://127.0.0.1:8080/v1"
     llm_model: str = "gigachat4"
     llm_timeout: float = Field(default=180, gt=0)

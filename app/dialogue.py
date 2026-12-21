@@ -65,7 +65,7 @@ class Dialogue:
             raise ModuleError(Component.LLM, ErrorCode.INVALID_RESPONSE)
 
     async def _prepare(self, request: DialogueRequest, progress: Progress) -> AnswerRequest | DialogueReply:
-        context = DialogueRequest(question=request.question, history=request.history[-self.history_turns:])
+        context = DialogueRequest(question=request.question, history=request.history[-self.history_turns:], interrupted=request.interrupted)
         await progress("planning")
         plan = require_result(await self.llm.plan(context), Plan, Component.LLM)
         if plan.action != "search":
@@ -77,4 +77,4 @@ class Dialogue:
         if not found.pages:
             return DialogueReply(text="В Википедии ничего подходящего не нашлось. Можешь уточнить вопрос?")
         await progress("answering")
-        return AnswerRequest(question=context.question, history=context.history, pages=found.pages)
+        return AnswerRequest(question=context.question, history=context.history, pages=found.pages, interrupted=context.interrupted)

@@ -6,9 +6,9 @@ from dataclasses import dataclass
 
 from app.contracts import (
     AnswerEvent, AudioEndEvent, AudioStartEvent, Component, DialogueEngine, DialogueReply, DialogueRequest, ErrorCode,
-    ErrorEvent, EventSink, InputAudio, MAX_ANSWER_CHARS, MAX_ANSWER_FRAGMENTS, ModuleError, OutputAudio,
+    ErrorEvent, EventSink, InputAudio, InterruptedTurn, MAX_ANSWER_CHARS, MAX_ANSWER_FRAGMENTS, ModuleError, OutputAudio,
     PartialAnswerEvent, Progress, Question, Source, SpeechRecognizer, PCMOutputChunk, SpeechRequest,
-    SpeechSynthesizer, Stage, StatusEvent, StreamingDialogueEngine, StreamingSpeechSynthesizer,
+    SegmentEndEvent, SegmentStartEvent, SpeechSynthesizer, Stage, StatusEvent, StreamingDialogueEngine, StreamingSpeechSynthesizer,
     Transcript, TranscriptEvent, Turn, TurnDoneEvent, require_result,
 )
 
@@ -41,9 +41,25 @@ class VoiceSession:
         self.max_question_chars = max_question_chars
         self.stream_answer = stream_answer
         self._history: tuple[Turn, ...] = ()
+        self._interrupted: InterruptedTurn | None = None
+
+    def remember(self, question: str, answer: str):
+        self._retain_interruption()
+        self._history = (*self._history, Turn(question=question, answer=answer))[-self.history_turns:]
+        self._interrupted = None
+
+    def remember_interruption(self, question: str, heard_text: str):
+        self._retain_interruption()
+        self._interrupted = InterruptedTurn(question=question, heard_text=heard_text)
+
+    def _retain_interruption(self):
+        if self._interrupted and self._interrupted.heard_text:
+            turn = Turn(question=self._interrupted.question, answer=self._interrupted.heard_text)
+            self._history = (*self._history, turn)[-self.history_turns:]
 
     async def process(
         self, utterance: InputAudio | Question | Transcript, emit: EventSink, *, stream_audio: bool = False,
+        playback_tracking: bool = False,
     ) -> None:
         stage: Stage = "ready"
 
@@ -66,16 +82,16 @@ class VoiceSession:
                 return
             question = Question(text=question_text)
             await emit(TranscriptEvent(text=question.text))
-            request = DialogueRequest(question=question, history=self._history)
+            request = DialogueRequest(question=question, history=self._history, interrupted=self._interrupted)
             if stream_audio and self.stream_answer and isinstance(self.services.dialogue, StreamingDialogueEngine):
-                await self._progressive_reply(request, progress, emit)
+                await self._progressive_reply(request, progress, emit, playback_tracking=playback_tracking)
                 return
             reply = require_result(
                 await self.services.dialogue.respond(request, progress), DialogueReply, Component.DIALOGUE,
             )
             await emit(AnswerEvent(text=reply.text, sources=reply.sources))
-            turn = Turn(question=question.text, answer=reply.text)
-            self._history = (*self._history, turn)[-self.history_turns:]
+            if not playback_tracking:
+                self.remember(question.text, reply.text)
             await progress("synthesizing")
             speech_request = SpeechRequest(text=reply.text)
             if stream_audio:
@@ -83,12 +99,7 @@ class VoiceSession:
                     raise ModuleError(Component.TTS, ErrorCode.UNAVAILABLE)
                 await emit(AudioStartEvent())
                 try:
-                    transmitted = False
-                    async for chunk in self.services.tts.stream(speech_request):
-                        await emit(require_result(chunk, PCMOutputChunk, Component.TTS))
-                        transmitted = True
-                    if not transmitted:
-                        raise ModuleError(Component.TTS, ErrorCode.INVALID_RESPONSE)
+                    await self._stream_pcm(speech_request, emit, index=1 if playback_tracking else None)
                 finally:
                     await emit(AudioEndEvent())
             else:
@@ -107,9 +118,29 @@ class VoiceSession:
         finally:
             await self.finish_turn(emit)
 
-    async def _progressive_reply(self, request: DialogueRequest, progress: Progress, emit: EventSink):
-        dialogue = self.services.dialogue
+    async def _stream_pcm(self, request: SpeechRequest, emit: EventSink, *, index: int | None = None):
         tts = self.services.tts
+        if not isinstance(tts, StreamingSpeechSynthesizer):
+            raise ModuleError(Component.TTS, ErrorCode.UNAVAILABLE)
+        if index is not None:
+            await emit(SegmentStartEvent(index=index, text=request.text))
+        transmitted = False
+        audio = tts.stream(request)
+        try:
+            async for chunk in audio:
+                await emit(require_result(chunk, PCMOutputChunk, Component.TTS))
+                transmitted = True
+        finally:
+            close = getattr(audio, "aclose", None)
+            if close is not None:
+                await close()
+        if not transmitted:
+            raise ModuleError(Component.TTS, ErrorCode.INVALID_RESPONSE)
+        if index is not None:
+            await emit(SegmentEndEvent(index=index))
+
+    async def _progressive_reply(self, request: DialogueRequest, progress: Progress, emit: EventSink, *, playback_tracking: bool):
+        dialogue = self.services.dialogue
         assert isinstance(dialogue, StreamingDialogueEngine)
         # At most eight accepted fragments; synthesis consumes the queue in order
         # while the producer continues reading the model's SSE response.
@@ -143,14 +174,15 @@ class VoiceSession:
                     raise ModuleError(Component.DIALOGUE, ErrorCode.INVALID_RESPONSE)
                 reply = DialogueReply(text=" ".join(fragments), sources=tuple(sources.values()))
                 await send(AnswerEvent(text=reply.text, sources=reply.sources))
-                turn = Turn(question=request.question.text, answer=reply.text)
-                self._history = (*self._history, turn)[-self.history_turns:]
+                if not playback_tracking:
+                    self.remember(request.question.text, reply.text)
             finally:
                 queue.put_nowait(None)
 
         producer = asyncio.create_task(produce())
         started = False
         failure = None
+        index = 0
         try:
             while (fragment := await queue.get()) is not None:
                 if failure:
@@ -160,20 +192,8 @@ class VoiceSession:
                     await send(AudioStartEvent())
                     started = True
                 try:
-                    if not isinstance(tts, StreamingSpeechSynthesizer):
-                        raise ModuleError(Component.TTS, ErrorCode.UNAVAILABLE)
-                    transmitted = False
-                    audio = tts.stream(SpeechRequest(text=fragment.text))
-                    try:
-                        async for chunk in audio:
-                            await send(require_result(chunk, PCMOutputChunk, Component.TTS))
-                            transmitted = True
-                    finally:
-                        close = getattr(audio, "aclose", None)
-                        if close is not None:
-                            await close()
-                    if not transmitted:
-                        raise ModuleError(Component.TTS, ErrorCode.INVALID_RESPONSE)
+                    index += 1
+                    await self._stream_pcm(SpeechRequest(text=fragment.text), send, index=index if playback_tracking else None)
                 except ModuleError as error:
                     failure = error
             await producer

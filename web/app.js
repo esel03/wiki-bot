@@ -14,6 +14,24 @@ const labels = {
 };
 
 let session = null;
+let legacyVAD;
+
+function loadLegacyVAD() {
+  if (!legacyVAD) {
+    legacyVAD = (async () => {
+      for (const url of ["/vendor/ort/ort.wasm.min.js", "/vendor/vad/bundle.min.js"]) {
+        await new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = url;
+          script.onload = resolve;
+          script.onerror = reject;
+          document.head.append(script);
+        });
+      }
+    })().catch((error) => { legacyVAD = null; throw error; });
+  }
+  return legacyVAD;
+}
 
 function state(name) {
   $("status").textContent = labels[name][0];
@@ -47,6 +65,7 @@ function addMessage(role, text, sources = []) {
   }
   $("messages").append(element);
   $("messages").scrollTop = $("messages").scrollHeight;
+  return element;
 }
 
 function encodeWav(samples) {
@@ -225,14 +244,17 @@ function beginPCM(current, event) {
     notice("Формат звука не поддерживается.");
     return;
   }
-  const playback = { sources: new Set(), next: audio.currentTime + 0.08, ended: false, skipped: false };
+  const playback = { sources: new Set(), next: audio.currentTime + 0.08, ended: false, skipped: false,
+    turnId: current.turnId, segments: new Map(), segment: null, finished: false };
   current.pcm = playback;
   current.playback = new Promise((resolve) => { playback.resolve = resolve; });
   playback.finish = () => {
-    if (playback.ended && !playback.sources.size) {
+    if (playback.ended && !playback.sources.size && !playback.finished) {
+      playback.finished = true;
       $("skip").hidden = true;
       current.stopPlayback = null;
       playback.resolve();
+      if (current.serverVAD) completeV3(current);
     }
   };
   current.stopPlayback = () => {
@@ -258,21 +280,28 @@ function playPCM(current, data) {
   source.buffer = buffer;
   source.connect(context.destination);
   playback.sources.add(source);
+  const segment = playback.segment;
+  if (segment) segment.pending += 1;
   const start = Math.max(playback.next, context.currentTime + 0.01);
   playback.next = start + buffer.duration;
   source.onended = () => {
     playback.sources.delete(source);
     source.disconnect();
+    if (segment) {
+      segment.pending -= 1;
+      acknowledgeSegment(current, playback, segment);
+    }
     playback.finish();
   };
   source.start(start);
   state("speaking");
+  if (current.serverVAD) $("description").textContent = "Можешь перебить меня новым вопросом.";
   $("skip").hidden = false;
 }
 
 async function start() {
   const current = { socket: null, vad: null, busy: true, playback: Promise.resolve(),
-    audio: $("audio"), preRoll: [], capturing: false, streaming: false };
+    audio: $("audio"), preRoll: [], capturing: false, streaming: false, serverVAD: false, turnId: 0 };
   session = current;
   try {
     current.context = new AudioContext();
@@ -284,15 +313,24 @@ async function start() {
   state("connecting");
   try {
     const response = await fetch("/capabilities", { cache: "no-store" });
-    if (response.ok) current.streaming = Boolean((await response.json()).stream_audio && current.context);
+    if (response.ok) {
+      const capabilities = await response.json();
+      current.streaming = Boolean(capabilities.stream_audio && current.context);
+      current.serverVAD = Boolean(current.streaming && capabilities.server_vad);
+    }
   } catch {}
   if (session !== current) return;
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws${current.streaming ? "/v2" : ""}`);
+  const version = current.serverVAD ? "/v3" : current.streaming ? "/v2" : "";
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws${version}`);
   socket.binaryType = current.streaming ? "arraybuffer" : "blob";
   current.socket = socket;
   socket.onclose = () => { if (session === current) end("Связь с сервером завершилась. Начни разговор снова."); };
   socket.onmessage = async ({ data }) => {
     if (session !== current) return;
+    if (current.serverVAD) {
+      await handleV3(current, data);
+      return;
+    }
     if (data instanceof ArrayBuffer) {
       playPCM(current, data);
       return;
@@ -305,6 +343,7 @@ async function start() {
     switch (event.type) {
       case "ready":
         try {
+          await loadLegacyVAD();
           if (!window.vad) throw new Error("VAD unavailable");
           const getStream = async () => {
             const stream = await navigator.mediaDevices.getUserMedia({
@@ -387,6 +426,10 @@ async function end(message = "") {
   if (current) {
     current.socket?.close();
     current.stopPlayback?.();
+    current.microphone?.getTracks().forEach((track) => track.stop());
+    current.capture?.disconnect();
+    current.micSource?.disconnect();
+    current.micMute?.disconnect();
     try { await current.vad?.destroy(); } catch {}
     try { await current.context?.close(); } catch {}
   }
@@ -400,7 +443,10 @@ async function end(message = "") {
 }
 
 $("toggle").addEventListener("click", () => session ? end() : start());
-$("skip").addEventListener("click", () => session?.stopPlayback?.());
+$("skip").addEventListener("click", () => {
+  if (session?.serverVAD && session.turnId) sendV3(session, { type: "stop", turn_id: session.turnId });
+  session?.stopPlayback?.();
+});
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
   const question = $("question").value.trim();

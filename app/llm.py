@@ -133,6 +133,8 @@ class LlamaCpp:
             "pages": [page.model_dump(mode="json") for page in request.pages]
             if isinstance(request, AnswerRequest) else [],
         }
+        if request.interrupted is not None:
+            data["interrupted"] = request.interrupted.model_dump(mode="json")
         return {
             "model": self.settings.llm_model,
             "messages": [
